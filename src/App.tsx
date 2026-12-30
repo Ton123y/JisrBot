@@ -24,6 +24,7 @@ import {
   type SignStep,
 } from './lib/signLanguage';
 import type { ChatAttachment } from './lib/attachments';
+import { normalizeClientErrorMessage, readJsonResponseSafe } from './lib/safeFetchJson';
 
 const WELCOME_TEXT =
   'أهلاً بيك في JisrBot! أنا معاك نتكلم في أي موضوع باللهجة المصرية، وأنفذلك أوامرك على الروبوت ESP32، وأرد عليك بالصوت وكمان أترجملك كل ردودي بلغة الإشارة.';
@@ -198,10 +199,17 @@ export default function App() {
       let succeeded = false;
       try {
         const resp = await fetch('/api/mqtt/status', { signal: controller.signal });
-        if (!resp.ok) {
+        const parsed = await readJsonResponseSafe<{
+          config?: typeof mqttConfig;
+          connectionState?: typeof mqttState;
+          lastError?: string;
+          robotState?: RobotState;
+          commandHistory?: CommandLogItem[];
+        }>(resp);
+        if (!parsed.ok || !parsed.data) {
           throw new Error(`status_${resp.status}`);
         }
-        const data = await resp.json();
+        const data = parsed.data;
         if (!active) return;
         consecutiveFailures = 0;
         succeeded = true;
@@ -372,11 +380,16 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       });
-      const data = await resp.json();
+      const parsed = await readJsonResponseSafe<{
+        audioBase64?: string;
+        mimeType?: string;
+        error?: string;
+      }>(resp, 'تعذر توليد الصوت حالياً.');
       if (reqId !== ttsRequestIdRef.current) return;
-      if (!resp.ok || !data.audioBase64) {
-        throw new Error(data.error || 'تعذر توليد الصوت حالياً.');
+      if (!parsed.ok || !parsed.data?.audioBase64) {
+        throw new Error(parsed.errorMessage || 'تعذر توليد الصوت حالياً.');
       }
+      const data = parsed.data;
       const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
       audioRef.current = audio;
       audio.onended = () => {
@@ -394,7 +407,7 @@ export default function App() {
     } catch (err: unknown) {
       if (reqId !== ttsRequestIdRef.current) return;
       setTtsPlayingText(null);
-      setTtsError(err instanceof Error ? err.message : 'تعذر تشغيل الرد الصوتي.');
+      setTtsError(normalizeClientErrorMessage(err, 'تعذر تشغيل الرد الصوتي.'));
     }
   };
 
@@ -464,10 +477,23 @@ export default function App() {
             .map((m) => ({ role: m.role, text: m.text })),
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر الاتصال بالمساعد الذكي.');
+      const parsed = await readJsonResponseSafe<{
+        replyText?: string;
+        signSteps?: SignStep[];
+        signSequence?: SignId[];
+        executedCommands?: CommandLogItem[];
+        robotState?: RobotState;
+        mqttState?: typeof mqttState;
+        commandHistory?: CommandLogItem[];
+        error?: string;
+      }>(resp, 'تعذر الاتصال بالمساعد الذكي.');
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || 'تعذر الاتصال بالمساعد الذكي.');
       }
+      const data = {
+        ...parsed.data,
+        replyText: parsed.data.replyText || '',
+      };
 
       const fullSteps: SignStep[] =
         Array.isArray(data.signSteps) && data.signSteps.length > 0
@@ -507,7 +533,7 @@ export default function App() {
         playTts(data.replyText);
       }
     } catch (err: unknown) {
-      const errText = err instanceof Error ? err.message : 'حدث خطأ غير متوقع.';
+      const errText = normalizeClientErrorMessage(err, 'حدث خطأ غير متوقع.');
       const errFullText = `تنبيه: ${errText}`;
       const errSteps = translateSentenceToSignSteps(errFullText);
       const errMsg: ChatMessage = {
@@ -552,10 +578,15 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        return { ok: false, error: data.error || 'تعذر إرسال الأمر إلى الروبوت.' };
+      const parsed = await readJsonResponseSafe<{
+        robotState?: RobotState;
+        commandHistory?: CommandLogItem[];
+        error?: string;
+      }>(resp, 'تعذر إرسال الأمر إلى الروبوت.');
+      if (!parsed.ok || !parsed.data) {
+        return { ok: false, error: parsed.errorMessage || 'تعذر إرسال الأمر إلى الروبوت.' };
       }
+      const data = parsed.data;
       if (data.robotState) setRobotState(data.robotState);
       if (Array.isArray(data.commandHistory)) setCommandHistory(data.commandHistory);
       if (payload.signGesture) {
@@ -574,10 +605,18 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cfg),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        return { ok: false, error: data.error || 'تعذر الاتصال.' };
+      const parsed = await readJsonResponseSafe<{
+        config?: typeof mqttConfig;
+        connectionState?: typeof mqttState;
+        lastError?: string;
+        commandHistory?: CommandLogItem[];
+        connected?: boolean;
+        error?: string;
+      }>(resp, 'تعذر الاتصال.');
+      if (!parsed.ok || !parsed.data) {
+        return { ok: false, error: parsed.errorMessage || 'تعذر الاتصال.' };
       }
+      const data = parsed.data;
       if (data.config) setMqttConfig(data.config);
       if (data.connectionState) setMqttState(data.connectionState);
       if (typeof data.lastError === 'string') setMqttLastError(data.lastError);

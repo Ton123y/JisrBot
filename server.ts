@@ -216,11 +216,16 @@ function getAiClient(apiVersion?: string): GoogleGenAI {
 
 function isTransientError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|overloaded|high demand|fetch failed/i.test(msg);
+  return /503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|overloaded|high demand|fetch failed|TIMEOUT|timed out|DEADLINE_EXCEEDED/i.test(
+    msg
+  );
 }
 
 function formatGeminiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
+  if (/TIMEOUT|timed out|DEADLINE_EXCEEDED/i.test(raw)) {
+    return 'الذكاء الاصطناعي تأخر في الرد مؤقتاً. حاول إرسال الرسالة مرة أخرى.';
+  }
   if (/503|UNAVAILABLE|high demand/i.test(raw)) {
     return 'خادم الذكاء الاصطناعي مزدحم مؤقتاً. حاول مرة أخرى خلال لحظات.';
   }
@@ -233,30 +238,48 @@ function formatGeminiError(err: unknown): string {
   return 'تعذر إتمام الطلب مع الذكاء الاصطناعي حالياً.';
 }
 
+async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`TIMEOUT: ${label} exceeded ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function withGeminiRetry<T>(
   fn: (modelName: string) => Promise<T>,
-  primaryModel = 'gemini-4-hydrogen',
-  fallbackModel?: string
+  primaryModel = 'gemini-3.1-flash-lite',
+  fallbackModel?: string,
+  timeoutMs = 22_000
 ): Promise<T> {
-  const { result } = await withGeminiRetryMeta(fn, primaryModel, fallbackModel);
+  const { result } = await withGeminiRetryMeta(fn, primaryModel, fallbackModel, timeoutMs);
   return result;
 }
 
 async function withGeminiRetryMeta<T>(
   fn: (modelName: string) => Promise<T>,
-  primaryModel = 'gemini-4-hydrogen',
-  fallbackModel?: string
+  primaryModel = 'gemini-3.1-flash-lite',
+  fallbackModel?: string,
+  timeoutMs = 22_000
 ): Promise<{ result: T; modelUsed: string }> {
-  const delays = [500];
+  const delays = [400];
   let lastErr: unknown;
 
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
-      const result = await fn(primaryModel);
+      const result = await runWithTimeout(fn(primaryModel), timeoutMs, primaryModel);
       return { result, modelUsed: primaryModel };
     } catch (err) {
       lastErr = err;
-      if (!isTransientError(err) || attempt === delays.length) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Do not retry the exact same model if it timed out; switch immediately to fallback
+      if (/TIMEOUT|timed out/i.test(msg) || !isTransientError(err) || attempt === delays.length) {
         break;
       }
       await new Promise((r) => setTimeout(r, delays[attempt]));
@@ -264,15 +287,8 @@ async function withGeminiRetryMeta<T>(
   }
 
   if (fallbackModel && fallbackModel !== primaryModel && isTransientError(lastErr)) {
-    try {
-      const result = await fn(fallbackModel);
-      return { result, modelUsed: fallbackModel };
-    } catch (fbErr) {
-      if (!isTransientError(fbErr)) throw fbErr;
-      await new Promise((r) => setTimeout(r, 750));
-      const result = await fn(fallbackModel);
-      return { result, modelUsed: fallbackModel };
-    }
+    const result = await runWithTimeout(fn(fallbackModel), timeoutMs, fallbackModel);
+    return { result, modelUsed: fallbackModel };
   }
   throw lastErr;
 }
@@ -488,7 +504,7 @@ async function startServer() {
 
       let currentContents = [...contents];
       let chatLoopError: unknown = null;
-      let stepPrimaryModel = 'gemini-4-hydrogen';
+      let stepPrimaryModel = 'gemini-3.1-flash-lite';
       try {
         for (let step = 0; step < 3; step++) {
           const { result: response, modelUsed } = await withGeminiRetryMeta(
@@ -505,7 +521,8 @@ async function startServer() {
                 },
               }),
             stepPrimaryModel,
-            'gemini-3.1-flash-lite'
+            stepPrimaryModel === 'gemini-3.1-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite',
+            22_000
           );
           // Stick with whichever model succeeded if primary fell back
           stepPrimaryModel = modelUsed;
@@ -734,7 +751,8 @@ async function startServer() {
               },
             }),
           'gemini-3.5-transcribe',
-          'gemini-4-hydrogen'
+          'gemini-3.1-flash-lite',
+          18_000
         );
       } catch (primaryErr) {
         console.error('[Transcribe primary error]', primaryErr instanceof Error ? primaryErr.message : primaryErr);
@@ -756,8 +774,9 @@ async function startServer() {
                 ],
               },
             }),
+          'gemini-3.1-flash-lite',
           'gemini-4-hydrogen',
-          'gemini-3.1-flash-lite'
+          18_000
         );
       }
 
@@ -884,8 +903,9 @@ Set spatialSummaryAr to a short Arabic note describing where the hand(s) & body 
               },
             },
           }),
+        'gemini-3.1-flash-lite',
         'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite'
+        20_000
       );
 
       const raw = (response.text ?? '{}').trim();
@@ -1024,8 +1044,9 @@ ${EGYPTIAN_SIGN_DATASET_PROMPT}
               },
             },
           }),
+        'gemini-3.1-flash-lite',
         'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite'
+        18_000
       );
 
       const parsed = JSON.parse((response.text ?? '{}').trim()) as {
@@ -1040,6 +1061,32 @@ ${EGYPTIAN_SIGN_DATASET_PROMPT}
       console.error('[ComposeSignSentence error]', rawMsg);
       res.status(500).json({ error: formatGeminiError(err) });
     }
+  });
+
+  // Ensure unknown /api/* routes and Express body-parser errors always return JSON (never HTML)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'الخدمة المطلوبة غير موجودة.' });
+  });
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      const e = err as { status?: number; statusCode?: number; type?: string; message?: string };
+      const status = e?.status || e?.statusCode || (e?.type === 'entity.too.large' ? 413 : 500);
+      const message =
+        status === 413 || e?.type === 'entity.too.large'
+          ? 'حجم الملف أو الرسالة كبير جداً. جرّب ملفاً أو صورة أصغر حجماً.'
+          : status === 400
+          ? 'صيغة الطلب غير صحيحة.'
+          : 'حدث خطأ مؤقت في الخادم. حاول مرة أخرى خلال لحظات.';
+      console.error('[API middleware error]', status, e?.message || err);
+      res.status(status).json({ error: message });
+      return;
+    }
+    next(err);
   });
 
   // --- Vite Dev Middleware or Production Static Serving ---

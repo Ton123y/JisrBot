@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { SignId, SignStep } from '../lib/signLanguage';
 import type { RobotCommandPayload, RobotState } from '../lib/esp32Codegen';
+import { normalizeClientErrorMessage, readJsonResponseSafe } from '../lib/safeFetchJson';
 import {
   ROBOT_HARDWARE_PRESETS,
   ROBOT_ROUTINE_PRESETS,
@@ -508,10 +509,14 @@ export const HumanRobotConsole: React.FC<HumanRobotConsoleProps> = ({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ audioBase64: base64, mimeType: effectiveMime }),
           });
-          const data = await resp.json();
-          if (!resp.ok) {
-            throw new Error(data.error || 'تعذر تحويل الصوت إلى نص.');
+          const parsed = await readJsonResponseSafe<{ transcript?: string; error?: string }>(
+            resp,
+            'تعذر تحويل الصوت إلى نص.'
+          );
+          if (!parsed.ok || !parsed.data) {
+            throw new Error(parsed.errorMessage || 'تعذر تحويل الصوت إلى نص.');
           }
+          const data = parsed.data;
 
           if (data.transcript && data.transcript.trim()) {
             const pendingAttachments = [...attachments];
@@ -524,7 +529,7 @@ export const HumanRobotConsole: React.FC<HumanRobotConsoleProps> = ({
             setVoiceError('لم يتم التقاط كلام واضح، حاول التحدث بالقرب من الميكروفون.');
           }
         } catch (err: unknown) {
-          setVoiceError(err instanceof Error ? err.message : 'فشل معالجة الرسالة الصوتية.');
+          setVoiceError(normalizeClientErrorMessage(err, 'فشل معالجة الرسالة الصوتية.'));
         } finally {
           setTranscribing(false);
         }

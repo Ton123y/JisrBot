@@ -52,6 +52,7 @@ import {
   QUICK_SENTENCE_SUGGESTIONS,
   suggestLocalArabicSentence,
 } from '../lib/signSentenceBuilder';
+import { normalizeClientErrorMessage, readJsonResponseSafe } from '../lib/safeFetchJson';
 
 interface SignCameraStudioProps {
   signSteps: SignStep[];
@@ -560,10 +561,14 @@ export const SignCameraStudio: React.FC<SignCameraStudioProps> = ({
             : null,
         }),
       });
-      const data = (await resp.json()) as RecognitionResult & { error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر تحليل الإشارة.');
+      const parsed = await readJsonResponseSafe<RecognitionResult & { error?: string }>(
+        resp,
+        'تعذر تحليل الإشارة.'
+      );
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || 'تعذر تحليل الإشارة.');
       }
+      const data = parsed.data;
 
       setSignResult(data);
       lastHandDetectedRef.current = Boolean(data.handDetected);
@@ -575,7 +580,7 @@ export const SignCameraStudio: React.FC<SignCameraStudioProps> = ({
       }
     } catch (err: unknown) {
       if (!isFromAuto) {
-        setCameraError(err instanceof Error ? err.message : 'فشل تحليل لغة الإشارة.');
+        setCameraError(normalizeClientErrorMessage(err, 'فشل تحليل لغة الإشارة.'));
       }
     } finally {
       analyzingRef.current = false;
@@ -919,10 +924,14 @@ export const SignCameraStudio: React.FC<SignCameraStudioProps> = ({
           accumulatedContext: accumulatedSentences.join(' '),
         }),
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر صياغة الجملة بالذكاء الاصطناعي.');
+      const parsed = await readJsonResponseSafe<{ sentenceAr?: string; error?: string }>(
+        resp,
+        'تعذر صياغة الجملة بالذكاء الاصطناعي.'
+      );
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || 'تعذر صياغة الجملة بالذكاء الاصطناعي.');
       }
+      const data = parsed.data;
       const formed = (data.sentenceAr || rawDraft).trim();
       if (autoAppend) {
         handleLockCurrentSentence(formed);
@@ -938,7 +947,7 @@ export const SignCameraStudio: React.FC<SignCameraStudioProps> = ({
           onComposedTextChange(localSentenceSuggestion);
         }
       } else {
-        setComposeError(err instanceof Error ? err.message : 'تعذر تكوين الجملة حالياً.');
+        setComposeError(normalizeClientErrorMessage(err, 'تعذر تكوين الجملة حالياً.'));
       }
     } finally {
       setPolishingSentence(false);
