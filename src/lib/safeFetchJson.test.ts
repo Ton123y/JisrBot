@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildFriendlyHttpError,
+  fetchJsonWithRetry,
   normalizeClientErrorMessage,
   readJsonResponseSafe,
 } from './safeFetchJson.ts';
@@ -52,6 +53,31 @@ test('readJsonResponseSafe handles plain-text/HTML proxy error responses without
   assert.equal(res2.errorMessage, 'تعذر الاتصال بالمساعد الذكي.');
 });
 
+test('fetchJsonWithRetry retries once on transient non-JSON 404 proxy error and succeeds', async () => {
+  let calls = 0;
+  const fakeFetch = (async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response('The page could not be found', { status: 404 });
+    }
+    return new Response(JSON.stringify({ replyText: 'تم بنجاح' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const res = await fetchJsonWithRetry<{ replyText: string }>(
+    '/api/ai/chat',
+    { method: 'POST' },
+    'خطأ افتراضي',
+    5,
+    fakeFetch
+  );
+  assert.equal(calls, 2);
+  assert.equal(res.ok, true);
+  assert.equal(res.data?.replyText, 'تم بنجاح');
+});
+
 test('normalizeClientErrorMessage and buildFriendlyHttpError return friendly Arabic messages', () => {
   assert.ok(
     normalizeClientErrorMessage(new SyntaxError(`Unexpected token 'T', "The page c"... is not valid JSON`)).includes(
@@ -59,6 +85,6 @@ test('normalizeClientErrorMessage and buildFriendlyHttpError return friendly Ara
     )
   );
   assert.ok(buildFriendlyHttpError(413).includes('كبير جداً'));
-  assert.ok(buildFriendlyHttpError(404).includes('غير متاحة'));
+  assert.ok(buildFriendlyHttpError(404).includes('غير مستجيب'));
   assert.ok(buildFriendlyHttpError(502).includes('يعيد التشغيل'));
 });

@@ -24,7 +24,11 @@ import {
   type SignStep,
 } from './lib/signLanguage';
 import type { ChatAttachment } from './lib/attachments';
-import { normalizeClientErrorMessage, readJsonResponseSafe } from './lib/safeFetchJson';
+import {
+  fetchJsonWithRetry,
+  normalizeClientErrorMessage,
+  readJsonResponseSafe,
+} from './lib/safeFetchJson';
 
 const WELCOME_TEXT =
   'أهلاً بيك في JisrBot! أنا معاك نتكلم في أي موضوع باللهجة المصرية، وأنفذلك أوامرك على الروبوت ESP32، وأرد عليك بالصوت وكمان أترجملك كل ردودي بلغة الإشارة.';
@@ -459,25 +463,7 @@ export default function App() {
     }
 
     try {
-      const resp = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          isFromSign: Boolean(opts?.isFromSign),
-          attachments: opts?.attachments?.map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            kind: a.kind,
-            data: a.data,
-          })),
-          history: priorMessages
-            .filter((m) => !m.id.startsWith('err_') && m.text.trim().length > 0)
-            .slice(-10)
-            .map((m) => ({ role: m.role, text: m.text })),
-        }),
-      });
-      const parsed = await readJsonResponseSafe<{
+      const parsed = await fetchJsonWithRetry<{
         replyText?: string;
         signSteps?: SignStep[];
         signSequence?: SignId[];
@@ -486,7 +472,28 @@ export default function App() {
         mqttState?: typeof mqttState;
         commandHistory?: CommandLogItem[];
         error?: string;
-      }>(resp, 'تعذر الاتصال بالمساعد الذكي.');
+      }>(
+        '/api/ai/chat',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: text,
+            isFromSign: Boolean(opts?.isFromSign),
+            attachments: opts?.attachments?.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              kind: a.kind,
+              data: a.data,
+            })),
+            history: priorMessages
+              .filter((m) => !m.id.startsWith('err_') && m.text.trim().length > 0)
+              .slice(-10)
+              .map((m) => ({ role: m.role, text: m.text })),
+          }),
+        },
+        'تعذر الاتصال بالمساعد الذكي.'
+      );
       if (!parsed.ok || !parsed.data) {
         throw new Error(parsed.errorMessage || 'تعذر الاتصال بالمساعد الذكي.');
       }

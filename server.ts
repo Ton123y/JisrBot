@@ -256,7 +256,7 @@ async function withGeminiRetry<T>(
   fn: (modelName: string) => Promise<T>,
   primaryModel = 'gemini-3.1-flash-lite',
   fallbackModel?: string,
-  timeoutMs = 22_000
+  timeoutMs = 15_000
 ): Promise<T> {
   const { result } = await withGeminiRetryMeta(fn, primaryModel, fallbackModel, timeoutMs);
   return result;
@@ -266,7 +266,7 @@ async function withGeminiRetryMeta<T>(
   fn: (modelName: string) => Promise<T>,
   primaryModel = 'gemini-3.1-flash-lite',
   fallbackModel?: string,
-  timeoutMs = 22_000
+  timeoutMs = 15_000
 ): Promise<{ result: T; modelUsed: string }> {
   const delays = [400];
   let lastErr: unknown;
@@ -515,14 +515,11 @@ async function startServer() {
                 config: {
                   systemInstruction: systemText,
                   tools,
-                  ...(modelName === 'gemini-4-hydrogen'
-                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                    : {}),
                 },
               }),
             stepPrimaryModel,
-            stepPrimaryModel === 'gemini-3.1-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite',
-            22_000
+            stepPrimaryModel === 'gemini-3.1-flash-lite' ? 'gemini-3.5-flash-lite' : 'gemini-3.1-flash-lite',
+            15_000
           );
           // Stick with whichever model succeeded if primary fell back
           stepPrimaryModel = modelUsed;
@@ -752,7 +749,7 @@ async function startServer() {
             }),
           'gemini-3.5-transcribe',
           'gemini-3.1-flash-lite',
-          18_000
+          15_000
         );
       } catch (primaryErr) {
         console.error('[Transcribe primary error]', primaryErr instanceof Error ? primaryErr.message : primaryErr);
@@ -775,8 +772,8 @@ async function startServer() {
               },
             }),
           'gemini-3.1-flash-lite',
-          'gemini-4-hydrogen',
-          18_000
+          'gemini-3.5-flash-lite',
+          15_000
         );
       }
 
@@ -904,8 +901,8 @@ Set spatialSummaryAr to a short Arabic note describing where the hand(s) & body 
             },
           }),
         'gemini-3.1-flash-lite',
-        'gemini-4-hydrogen',
-        20_000
+        'gemini-3.5-flash-lite',
+        15_000
       );
 
       const raw = (response.text ?? '{}').trim();
@@ -1045,8 +1042,8 @@ ${EGYPTIAN_SIGN_DATASET_PROMPT}
             },
           }),
         'gemini-3.1-flash-lite',
-        'gemini-4-hydrogen',
-        18_000
+        'gemini-3.5-flash-lite',
+        15_000
       );
 
       const parsed = JSON.parse((response.text ?? '{}').trim()) as {

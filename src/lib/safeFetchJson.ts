@@ -13,7 +13,7 @@ export function buildFriendlyHttpError(status: number, fallback = DEFAULT_FALLBA
     return 'حجم الملف أو الرسالة كبير جداً. جرّب ملفاً أو صورة أصغر حجماً.';
   }
   if (status === 404) {
-    return 'الخدمة المطلوبة غير متاحة مؤقتاً. تأكد من إعادة تحميل الصفحة أو حاول لاحقاً.';
+    return 'خادم التطبيق غير مستجيب مؤقتاً. جرّب إعادة تحميل الصفحة أو افتح التطبيق من رابط التطوير المباشر.';
   }
   if (status === 408 || status === 504) {
     return 'الخادم تأخر في الرد (انتهت المهلة). حاول إرسال الرسالة مرة أخرى.';
@@ -85,6 +85,31 @@ export async function readJsonResponseSafe<T = Record<string, unknown>>(
       errorMessage: buildFriendlyHttpError(resp.status, fallbackError),
     };
   }
+}
+
+const TRANSIENT_PROXY_STATUSES = new Set([404, 502, 503, 504]);
+
+/**
+ * Executes a JSON fetch request and retries once on non-JSON proxy errors
+ * (such as a sleeping/restarting preview returning an HTML 404/502/503 page).
+ */
+export async function fetchJsonWithRetry<T = Record<string, unknown>>(
+  url: string,
+  init: RequestInit,
+  fallbackError = DEFAULT_FALLBACK_ERROR,
+  retryDelayMs = 600,
+  fetchImpl: typeof fetch = fetch
+): Promise<SafeJsonResult<T>> {
+  const firstResp = await fetchImpl(url, init);
+  const firstParsed = await readJsonResponseSafe<T>(firstResp, fallbackError);
+
+  if (firstParsed.ok || firstParsed.isJson || !TRANSIENT_PROXY_STATUSES.has(firstParsed.status)) {
+    return firstParsed;
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+  const secondResp = await fetchImpl(url, init);
+  return readJsonResponseSafe<T>(secondResp, fallbackError);
 }
 
 export function normalizeClientErrorMessage(err: unknown, fallback = DEFAULT_FALLBACK_ERROR): string {
