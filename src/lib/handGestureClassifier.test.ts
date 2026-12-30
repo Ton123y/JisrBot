@@ -4,9 +4,11 @@ import {
   classifyBodyAndHands,
   classifyHandLandmarks,
   computeBodySpatialContext,
+  computeSquareLetterbox,
   getCanonicalPoseLandmarks,
   getSampleBodyAndHandsForDatasetSign,
   getSampleLandmarksForSign,
+  remapSquareLandmarksToVideo,
   type HandLandmarkPoint,
 } from './handGestureClassifier.ts';
 
@@ -201,3 +203,33 @@ test('classifyBodyAndHands distinguishes two-hand and body-anchored Egyptian Sig
   assert.equal(helwRes.recognizedWordAr, 'حلو أوي');
   assert.equal(helwRes.datasetClass, 'helw awy');
 });
+
+test('computeSquareLetterbox and remapSquareLandmarksToVideo preserve aspect ratio and map coordinates back to video space', () => {
+  const box = computeSquareLetterbox(640, 480, 640);
+  assert.equal(box.size, 640);
+  assert.equal(box.drawWidth, 640);
+  assert.equal(box.drawHeight, 480);
+  assert.equal(box.offsetX, 0);
+  assert.equal(box.offsetY, 80);
+  assert.equal(box.isSquare, false);
+
+  // Center of padded 640x640 (0.5, 0.5) and top-left of active 640x480 area (0, 80/640 = 0.125)
+  const remapped = remapSquareLandmarksToVideo(
+    [
+      { x: 0.5, y: 0.5, z: -0.1, visibility: 0.99 },
+      { x: 0.0, y: 80 / 640 },
+      { x: 1.0, y: 560 / 640 },
+    ],
+    box
+  );
+
+  assert.ok(Math.abs(remapped[0].x - 0.5) < 1e-6);
+  assert.ok(Math.abs(remapped[0].y - 0.5) < 1e-6);
+  assert.equal(remapped[0].z, -0.1);
+  assert.equal(remapped[0].visibility, 0.99);
+  assert.ok(Math.abs(remapped[1].x - 0) < 1e-6);
+  assert.ok(Math.abs(remapped[1].y - 0) < 1e-6);
+  assert.ok(Math.abs(remapped[2].x - 1) < 1e-6);
+  assert.ok(Math.abs(remapped[2].y - 1) < 1e-6);
+});
+

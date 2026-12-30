@@ -1392,3 +1392,62 @@ export function getSampleBodyAndHandsForDatasetSign(sample: DatasetSampleKey): {
       };
   }
 }
+
+export interface SquareLetterbox {
+  size: number;
+  offsetX: number;
+  offsetY: number;
+  drawWidth: number;
+  drawHeight: number;
+  isSquare: boolean;
+}
+
+/**
+ * Computes a centered square letterbox region for rectangular video frames so
+ * MediaPipe's internal NORM_RECT projection receives a 1:1 square input without
+ * distorting hand/body geometry.
+ */
+export function computeSquareLetterbox(
+  srcWidth: number,
+  srcHeight: number,
+  maxSize = 640
+): SquareLetterbox {
+  const safeW = Math.max(1, Math.round(srcWidth));
+  const safeH = Math.max(1, Math.round(srcHeight));
+  const maxDim = Math.max(safeW, safeH);
+  const size = Math.max(1, Math.min(maxSize, maxDim));
+  const scale = size / maxDim;
+  const drawWidth = Math.max(1, Math.round(safeW * scale));
+  const drawHeight = Math.max(1, Math.round(safeH * scale));
+  const offsetX = Math.floor((size - drawWidth) / 2);
+  const offsetY = Math.floor((size - drawHeight) / 2);
+
+  return {
+    size,
+    offsetX,
+    offsetY,
+    drawWidth,
+    drawHeight,
+    isSquare: safeW === safeH,
+  };
+}
+
+/**
+ * Remaps normalized [0..1] landmarks produced on a square letterboxed canvas
+ * back into the original video's normalized [0..1] coordinate space.
+ */
+export function remapSquareLandmarksToVideo(
+  landmarks: HandLandmarkPoint[],
+  box: SquareLetterbox
+): HandLandmarkPoint[] {
+  if (box.isSquare && box.offsetX === 0 && box.offsetY === 0) {
+    return landmarks;
+  }
+  return landmarks.map((lm) => ({
+    x: (lm.x * box.size - box.offsetX) / box.drawWidth,
+    y: (lm.y * box.size - box.offsetY) / box.drawHeight,
+    ...(typeof lm.z === 'number' ? { z: lm.z } : {}),
+    ...(typeof lm.visibility === 'number' ? { visibility: lm.visibility } : {}),
+  }));
+}
+

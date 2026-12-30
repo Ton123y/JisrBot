@@ -160,27 +160,108 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let timerId: number | null = null;
+    let consecutiveFailures = 0;
+    let inFlightController: AbortController | null = null;
+
+    const clearScheduledPoll = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNextPoll = (delayMs: number) => {
+      clearScheduledPoll();
+      if (!active) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      timerId = window.setTimeout(() => {
+        void fetchStatus();
+      }, delayMs);
+    };
+
     const fetchStatus = async () => {
+      if (!active) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setMqttState((prev) => (prev === 'connected' ? 'disconnected' : prev));
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+
+      inFlightController?.abort();
+      const controller = new AbortController();
+      inFlightController = controller;
+
+      let succeeded = false;
       try {
-        const resp = await fetch('/api/mqtt/status');
-        if (!resp.ok) return;
+        const resp = await fetch('/api/mqtt/status', { signal: controller.signal });
+        if (!resp.ok) {
+          throw new Error(`status_${resp.status}`);
+        }
         const data = await resp.json();
         if (!active) return;
+        consecutiveFailures = 0;
+        succeeded = true;
         if (data.config) setMqttConfig(data.config);
         if (data.connectionState) setMqttState(data.connectionState);
         if (typeof data.lastError === 'string') setMqttLastError(data.lastError);
         if (data.robotState) setRobotState(data.robotState);
         if (Array.isArray(data.commandHistory)) setCommandHistory(data.commandHistory);
-      } catch {
-        // ignore transient poll errors
+      } catch (err: unknown) {
+        if (!active) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        consecutiveFailures += 1;
+      } finally {
+        if (inFlightController === controller) {
+          inFlightController = null;
+        }
+      }
+
+      if (!active) return;
+      if (succeeded) {
+        scheduleNextPoll(10_000);
+      } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        const backoffMs = Math.min(120_000, 12_000 * Math.pow(2, Math.min(4, consecutiveFailures - 1)));
+        scheduleNextPoll(backoffMs);
       }
     };
 
-    fetchStatus();
-    const timer = window.setInterval(fetchStatus, 8000);
+    const handleOnline = () => {
+      consecutiveFailures = 0;
+      void fetchStatus();
+    };
+
+    const handleOffline = () => {
+      clearScheduledPoll();
+      inFlightController?.abort();
+      setMqttState((prev) => (prev === 'connected' ? 'disconnected' : prev));
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        consecutiveFailures = 0;
+        void fetchStatus();
+      } else {
+        clearScheduledPoll();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    void fetchStatus();
+
     return () => {
       active = false;
-      clearInterval(timer);
+      clearScheduledPoll();
+      inFlightController?.abort();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 

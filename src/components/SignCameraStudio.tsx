@@ -32,11 +32,13 @@ import {
   CAPTURE_HOLD_MS,
   classifyBodyAndHands,
   computeBodySpatialContext,
+  computeSquareLetterbox,
   getSampleBodyAndHandsForDatasetSign,
   getSampleLandmarksForSign,
   HAND_CONNECTIONS,
   NO_HAND_RESET_MS,
   POSE_UPPER_CONNECTIONS,
+  remapSquareLandmarksToVideo,
   type BodySpatialSummary,
   type CaptureSpeedMode,
   type DatasetSampleKey,
@@ -634,14 +636,18 @@ export const SignCameraStudio: React.FC<SignCameraStudioProps> = ({
       const runLoop = async (delay: number) => {
         fallbackTimerId = window.setTimeout(async () => {
           if (cancelled) return;
-          if (autoCapture && !analyzingRef.current) {
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (autoCapture && !analyzingRef.current && isOnline) {
             await captureFnRef.current?.(true);
           }
-          if (!cancelled) runLoop(120);
+          if (!cancelled) runLoop(isOnline ? 180 : 1500);
         }, delay);
       };
       runLoop(100);
     };
+
+    const squareCanvas = document.createElement('canvas');
+    const squareCtx = squareCanvas.getContext('2d', { willReadFrequently: false });
 
     (async () => {
       try {
@@ -660,18 +666,43 @@ export const SignCameraStudio: React.FC<SignCameraStudioProps> = ({
           if (video && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
             lastVideoTime = video.currentTime;
             const now = performance.now();
-            const handResult = landmarker.detectForVideo(video, now);
-            const poseResult = poseLandmarker ? poseLandmarker.detectForVideo(video, now) : null;
 
-            const poseLm = (poseResult?.landmarks?.[0] as HandLandmarkPoint[] | undefined) ?? null;
+            const srcW = video.videoWidth || 640;
+            const srcH = video.videoHeight || 480;
+            const box = computeSquareLetterbox(srcW, srcH, 640);
+            let detectionSource: HTMLVideoElement | HTMLCanvasElement = video;
+
+            if (!box.isSquare && squareCtx) {
+              if (squareCanvas.width !== box.size || squareCanvas.height !== box.size) {
+                squareCanvas.width = box.size;
+                squareCanvas.height = box.size;
+              }
+              squareCtx.fillStyle = '#000000';
+              squareCtx.fillRect(0, 0, box.size, box.size);
+              squareCtx.drawImage(video, box.offsetX, box.offsetY, box.drawWidth, box.drawHeight);
+              detectionSource = squareCanvas;
+            }
+
+            const handResult = landmarker.detectForVideo(detectionSource, now);
+            const poseResult = poseLandmarker ? poseLandmarker.detectForVideo(detectionSource, now) : null;
+
+            const rawPoseLm = (poseResult?.landmarks?.[0] as HandLandmarkPoint[] | undefined) ?? null;
+            const poseLm =
+              rawPoseLm && detectionSource === squareCanvas
+                ? remapSquareLandmarksToVideo(rawPoseLm, box)
+                : rawPoseLm;
             const rawHands = handResult.landmarks ?? [];
             const rawHandedness = handResult.handedness ?? handResult.handednesses ?? [];
 
             const detectedHands: HandDetectionInput[] = rawHands.slice(0, 2).map((lm, idx) => {
               const cat = rawHandedness[idx]?.[0]?.categoryName;
               const handedness: 'Left' | 'Right' = cat === 'Left' ? 'Left' : 'Right';
+              const typedLm = lm as HandLandmarkPoint[];
               return {
-                landmarks: lm as HandLandmarkPoint[],
+                landmarks:
+                  detectionSource === squareCanvas
+                    ? remapSquareLandmarksToVideo(typedLm, box)
+                    : typedLm,
                 handedness,
               };
             });
